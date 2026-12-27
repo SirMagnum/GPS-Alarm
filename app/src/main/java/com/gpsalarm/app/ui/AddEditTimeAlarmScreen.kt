@@ -2,7 +2,6 @@ package com.gpsalarm.app.ui
 
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.gpsalarm.app.data.Alarm
+import com.gpsalarm.app.data.TimeAlarmDetails
 import com.gpsalarm.app.settings.SettingsStore
 import com.gpsalarm.app.ui.theme.ArcadeRadius
 import com.gpsalarm.app.ui.theme.TactileButton
@@ -75,28 +75,26 @@ fun NewTimeAlarmTray(onClose: () -> Unit, viewModel: AddEditTimeAlarmViewModel =
 /**
  * The editor shown inline, inside an alarm's own list card, when that card is expanded —
  * no navigation, no separate screen. The card grows around this content.
+ *
+ * Takes the alarm's details straight from the list row instead of re-querying Room for them:
+ * the row already has them, and a re-fetch — even a fast local one — means the card briefly
+ * shows a small loading spinner before swapping to the full-height form, which breaks the
+ * expand animation's target size mid-flight and makes it look like it just snaps open.
  */
 @Composable
 fun InlineTimeAlarmEditor(
-    alarmId: Long,
+    alarm: Alarm,
+    details: TimeAlarmDetails?,
     onDone: () -> Unit,
     viewModel: AddEditTimeAlarmViewModel = addEditTimeAlarmViewModel(),
 ) {
-    var existing by remember { mutableStateOf<TimeAlarmEdit?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    LaunchedEffect(alarmId) {
-        existing = viewModel.load(alarmId)
-        loading = false
-        if (existing == null) onDone() // alarm was deleted out from under us
+    if (details == null) {
+        // Shouldn't happen — a TIME alarm row always has its details — but if the alarm was
+        // deleted out from under us between composing the row and expanding it, just bail.
+        LaunchedEffect(Unit) { onDone() }
+        return
     }
-
-    if (loading) {
-        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = arcadeColors.accentPrimary)
-        }
-    } else {
-        TimeAlarmFields(existing = existing, onDone = onDone, viewModel = viewModel)
-    }
+    TimeAlarmFields(existing = TimeAlarmEdit(alarm, details), onDone = onDone, viewModel = viewModel)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -5,11 +5,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
+import com.gpsalarm.app.alarm.AlarmRingingService
+import com.gpsalarm.app.alarm.TimeAlarmScheduler
 import com.gpsalarm.app.data.GeofenceTrigger
 import com.gpsalarm.app.diagnostics.DiagnosticsLog
 
@@ -83,6 +86,47 @@ class GeofenceManager(private val context: Context) {
         }.onFailure {
             Log.w(TAG, "Failed to add geofence for alarm $alarmId", it)
             DiagnosticsLog.record(context, "Geofence FAILED to register ($description): ${it.message}")
+        }
+
+        // INITIAL_TRIGGER_ENTER above asks Play Services to fire immediately if the device is
+        // already inside, but that evaluation runs on Play Services' own schedule — it isn't
+        // guaranteed to be instant, and in practice it often doesn't re-fire at all for a region
+        // that was only just removed and re-added (e.g. toggling the alarm off then straight back
+        // on while standing at the destination). Don't depend on it for the "already there" case:
+        // check once, directly, right now, so enabling an arrival alarm behaves the same way
+        // every time regardless of what Play Services decides to do on its own.
+        if (triggerOn == GeofenceTrigger.ENTER) {
+            checkImmediateArrival(alarmId, lat, lng, radiusMeters)
+        }
+    }
+
+    private fun checkImmediateArrival(alarmId: Long, lat: Double, lng: Double, radiusMeters: Float) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            LocationServices.getFusedLocationProviderClient(context).lastLocation
+                .addOnSuccessListener { location ->
+                    if (location == null) return@addOnSuccessListener
+                    val distance = FloatArray(1)
+                    Location.distanceBetween(location.latitude, location.longitude, lat, lng, distance)
+                    if (distance[0] <= radiusMeters) {
+                        DiagnosticsLog.record(
+                            context,
+                            "Already within radius for #$alarmId at enable time (%.0f m) — ringing now"
+                                .format(java.util.Locale.US, distance[0]),
+                        )
+                        val serviceIntent = Intent(context, AlarmRingingService::class.java)
+                            .setAction(AlarmRingingService.ACTION_START)
+                            .putExtra(TimeAlarmScheduler.EXTRA_ALARM_ID, alarmId)
+                        runCatching { ContextCompat.startForegroundService(context, serviceIntent) }
+                            .onFailure { DiagnosticsLog.record(context, "Could NOT start ringing for #$alarmId: ${it.message}") }
+                    }
+                }
+        }.onFailure {
+            DiagnosticsLog.record(context, "Immediate-arrival check for #$alarmId failed: ${it.message}")
         }
     }
 

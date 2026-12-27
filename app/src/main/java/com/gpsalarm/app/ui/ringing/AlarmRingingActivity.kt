@@ -6,12 +6,15 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -112,6 +115,11 @@ private fun AlarmRingingScreen(alarmId: Long, onDismiss: () -> Unit, onSnooze: (
         }
     }
 
+    // The screen's content pops in once on first composition — this is the one moment in the app
+    // most likely to be seen half-asleep, so it should announce itself rather than just appear.
+    var contentVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { contentVisible = true }
+
     // A looping ambient glow communicates "live/ringing" state — the one place the glow accent
     // is used purely atmospherically.
     val infiniteTransition = rememberInfiniteTransition(label = "ringGlow")
@@ -138,48 +146,54 @@ private fun AlarmRingingScreen(alarmId: Long, onDismiss: () -> Unit, onSnooze: (
                 ),
         )
 
-        Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        AnimatedVisibility(
+            visible = contentVisible,
+            enter = fadeIn(tween(450)) + scaleIn(initialScale = 0.92f, animationSpec = tween(450)),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(84.dp)
-                    .background(colors.bgSurface, CircleShape)
-                    .border(1.5.dp, colors.outline, CircleShape),
-                contentAlignment = Alignment.Center,
+            Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Icon(
-                    if (isLocationAlarm) Icons.Filled.LocationOn else Icons.Filled.Schedule,
-                    contentDescription = null,
-                    tint = colors.accentGlow,
-                    modifier = Modifier.size(40.dp),
+                Box(
+                    modifier = Modifier
+                        .size(84.dp)
+                        .background(colors.bgSurface, CircleShape)
+                        .border(1.5.dp, colors.outline, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (isLocationAlarm) Icons.Filled.LocationOn else Icons.Filled.Schedule,
+                        contentDescription = null,
+                        tint = colors.accentGlow,
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(28.dp))
+                if (label.isNotBlank()) {
+                    Text(label, style = arcadeType.title, color = colors.textPrimary)
+                }
+                Spacer(modifier = Modifier.height(56.dp))
+
+                TactileButton(
+                    text = "Snooze",
+                    onClick = onSnooze,
+                    fillColor = colors.accentGlow,
+                    textColor = colors.textPrimary,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 64.dp,
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                TactileButton(
+                    text = "Dismiss",
+                    onClick = onDismiss,
+                    outlined = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 64.dp,
                 )
             }
-
-            Spacer(modifier = Modifier.height(28.dp))
-            if (label.isNotBlank()) {
-                Text(label, style = arcadeType.title, color = colors.textPrimary)
-            }
-            Spacer(modifier = Modifier.height(56.dp))
-
-            TactileButton(
-                text = "Snooze",
-                onClick = onSnooze,
-                fillColor = colors.accentGlow,
-                textColor = colors.textPrimary,
-                modifier = Modifier.fillMaxWidth(),
-                height = 64.dp,
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            TactileButton(
-                text = "Dismiss",
-                onClick = onDismiss,
-                outlined = true,
-                modifier = Modifier.fillMaxWidth(),
-                height = 64.dp,
-            )
         }
     }
 }

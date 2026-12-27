@@ -1,10 +1,17 @@
 package com.gpsalarm.app.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +43,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpsalarm.app.ui.theme.ArcadeRadius
@@ -45,6 +53,10 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/** Shared press-squash spec for this file's small chip-style controls (digit boxes, AM/PM pill,
+ *  day chips) — quick down, smooth settle back up, matching [com.gpsalarm.app.ui.theme.TactileSurface]'s. */
+private val chipPressSpec = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f)
 
 /**
  * A fully self-contained time picker: one [hour24]/[minute] pair of state, read directly by the
@@ -111,42 +123,42 @@ fun TimeDial(hour24: Int, minute: Int, onHour24Change: (Int) -> Unit, onMinuteCh
 @Composable
 private fun TimeDigitBox(text: String, selected: Boolean, onClick: () -> Unit) {
     val colors = arcadeColors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.94f else 1f, animationSpec = chipPressSpec, label = "digitScale")
+    val fillColor by animateColorAsState(if (selected) colors.accentPrimary else colors.bgSurfaceRaised, tween(160), label = "digitFill")
+    val textColor by animateColorAsState(if (selected) Color.White else colors.textPrimary, tween(160), label = "digitText")
     Box(
         modifier = Modifier
             .size(width = 84.dp, height = 72.dp)
+            .scale(scale)
             .clip(RoundedCornerShape(ArcadeRadius.sm))
-            .background(if (selected) colors.accentPrimary else colors.bgSurfaceRaised)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            .background(fillColor)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text,
-            style = arcadeType.displayTime.copy(fontSize = 36.sp),
-            color = if (selected) Color.White else colors.textPrimary,
-        )
+        Text(text, style = arcadeType.displayTime.copy(fontSize = 36.sp), color = textColor)
     }
 }
 
 @Composable
 private fun AmPmPill(text: String, selected: Boolean, onClick: () -> Unit) {
     val colors = arcadeColors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.9f else 1f, animationSpec = chipPressSpec, label = "pillScale")
+    val fillColor by animateColorAsState(if (selected) colors.accentSecondary else colors.bgSurfaceRaised, tween(160), label = "pillFill")
+    val textColor by animateColorAsState(if (selected) colors.bgBase else colors.textSecondary, tween(160), label = "pillText")
     Box(
         modifier = Modifier
             .size(width = 44.dp, height = 32.dp)
+            .scale(scale)
             .clip(RoundedCornerShape(ArcadeRadius.sm))
-            .background(if (selected) colors.accentSecondary else colors.bgSurfaceRaised)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            .background(fillColor)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = arcadeType.ticker, color = if (selected) colors.bgBase else colors.textSecondary)
+        Text(text, style = arcadeType.ticker, color = textColor)
     }
 }
 
@@ -171,6 +183,17 @@ private fun ClockFace(
         return if (idx == 0) 12 else idx
     }
     fun angleToMinute(deg: Float): Int = (deg / 6f).roundToInt() % 60
+    // A plain tap snaps to one of the 12 marks actually drawn on the face (the hour numbers, or
+    // the every-5-minutes labels) rather than whatever exact minute the tap happened to land on —
+    // dragging is still how you dial in anything finer than that.
+    fun angleToNearestMark(deg: Float): Int = ((deg / 30f).roundToInt() % 12) * 5
+
+    fun degreesAt(offset: Offset, size: androidx.compose.ui.unit.IntSize): Float {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val dx = offset.x - center.x
+        val dy = offset.y - center.y
+        return ((Math.toDegrees(atan2(dy, dx).toDouble()) + 90 + 360) % 360).toFloat()
+    }
 
     Box(
         modifier = Modifier
@@ -179,10 +202,7 @@ private fun ClockFace(
             .background(colors.bgSurfaceRaised)
             .pointerInput(editingHour) {
                 fun handle(offset: Offset) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val dx = offset.x - center.x
-                    val dy = offset.y - center.y
-                    val deg = ((Math.toDegrees(atan2(dy, dx).toDouble()) + 90 + 360) % 360).toFloat()
+                    val deg = degreesAt(offset, size)
                     if (editingHour) {
                         onHourOf12Change(angleToHour(deg))
                     } else {
@@ -193,6 +213,22 @@ private fun ClockFace(
                     onDragStart = { offset -> handle(offset) },
                     onDragEnd = { if (editingHour) onHourCommitted() },
                     onDrag = { change, _ -> handle(change.position) },
+                )
+            }
+            // A separate detector, not folded into the one above: detectDragGestures only ever
+            // recognizes movement past touch slop, so a still tap-and-release never reached
+            // onDragStart at all — it just did nothing, which read as the dial ignoring the tap.
+            .pointerInput(editingHour) {
+                detectTapGestures(
+                    onTap = { offset ->
+                        val deg = degreesAt(offset, size)
+                        if (editingHour) {
+                            onHourOf12Change(angleToHour(deg))
+                            onHourCommitted()
+                        } else {
+                            onMinuteChange(angleToNearestMark(deg))
+                        }
+                    },
                 )
             },
     ) {
@@ -242,19 +278,21 @@ private val dayFullNames = listOf("Monday", "Tuesday", "Wednesday", "Thursday", 
 @Composable
 fun DayChip(index: Int, label: String, selected: Boolean, onClick: () -> Unit) {
     val colors = arcadeColors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(if (pressed) 0.88f else 1f, animationSpec = chipPressSpec, label = "dayChipPress")
+    val fillColor by animateColorAsState(if (selected) colors.accentPrimary else colors.bgSurfaceRaised, tween(160), label = "dayChipFill")
+    val textColor by animateColorAsState(if (selected) Color.White else colors.textSecondary, tween(160), label = "dayChipText")
     Box(
         modifier = Modifier
             .size(36.dp)
+            .scale(pressScale)
             .clip(CircleShape)
-            .background(if (selected) colors.accentPrimary else colors.bgSurfaceRaised)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
+            .background(fillColor)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .clearAndSetSemantics { contentDescription = dayFullNames[index] },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = arcadeType.ticker, color = if (selected) Color.White else colors.textSecondary)
+        Text(label, style = arcadeType.ticker, color = textColor)
     }
 }

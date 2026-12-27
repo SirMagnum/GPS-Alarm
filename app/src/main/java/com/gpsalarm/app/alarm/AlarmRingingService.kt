@@ -20,6 +20,7 @@ import com.gpsalarm.app.data.AlarmRepository
 import com.gpsalarm.app.data.AlarmType
 import com.gpsalarm.app.data.AppDatabase
 import com.gpsalarm.app.diagnostics.DiagnosticsLog
+import com.gpsalarm.app.geofence.GeofenceManager
 import com.gpsalarm.app.ui.ringing.AlarmRingingActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +61,15 @@ class AlarmRingingService : Service() {
                 TimeAlarmScheduler(this).scheduleSnooze(alarmId, ringingAlarmSnoozeMinutes)
                 stopRinging()
             }
+            ACTION_REASSERT -> {
+                // The system lets users swipe away even an ongoing foreground-service notification
+                // on current Android versions, which would otherwise strand the user with no way to
+                // dismiss or snooze a still-ringing alarm. Re-post it immediately so a swipe just
+                // snaps it back instead of actually dismissing anything.
+                if (ringingAlarmId == alarmId) {
+                    startForeground(NOTIFICATION_ID, buildNotification(alarmId))
+                }
+            }
             else -> {
                 if (ringingAlarmId == alarmId) {
                     // A duplicate trigger for the alarm already ringing — e.g. the native geofence
@@ -94,6 +104,16 @@ class AlarmRingingService : Service() {
             }
             if (shouldAutoDisable) {
                 repository.setEnabled(alarmId, false)
+                // A location alarm's geofence (and its outer ring / approach-tracking state)
+                // isn't torn down just by flipping the DB flag — without this, it stays
+                // registered with Play Services, and re-enabling the alarm later re-adds a
+                // geofence on top of that stale one instead of a clean one. Play Services then
+                // doesn't re-fire the "already inside" arrival, so the very next toggle-on looks
+                // like it does nothing, and only a further off/on cycle (which does properly
+                // remove it first) actually works.
+                if (alarm?.type == AlarmType.LOCATION) {
+                    GeofenceManager(this@AlarmRingingService).removeGeofence(alarmId)
+                }
             }
 
             playSound(alarm?.soundUri)
@@ -112,6 +132,7 @@ class AlarmRingingService : Service() {
 
         val dismissPendingIntent = actionPendingIntent(alarmId, ACTION_DISMISS)
         val snoozePendingIntent = actionPendingIntent(alarmId, ACTION_SNOOZE)
+        val reassertPendingIntent = actionPendingIntent(alarmId, ACTION_REASSERT)
 
         return NotificationCompat.Builder(this, AlarmNotifications.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_alarm)
@@ -121,6 +142,7 @@ class AlarmRingingService : Service() {
             .setOngoing(true)
             .setFullScreenIntent(fullScreenPendingIntent, true)
             .setContentIntent(fullScreenPendingIntent)
+            .setDeleteIntent(reassertPendingIntent)
             .addAction(0, "Dismiss", dismissPendingIntent)
             .addAction(0, "Snooze", snoozePendingIntent)
             .build()
@@ -130,7 +152,11 @@ class AlarmRingingService : Service() {
         val intent = Intent(this, AlarmRingingService::class.java)
             .setAction(action)
             .putExtra(TimeAlarmScheduler.EXTRA_ALARM_ID, alarmId)
-        val requestCode = alarmId.toInt() * 10 + if (action == ACTION_DISMISS) 1 else 2
+        val requestCode = alarmId.toInt() * 10 + when (action) {
+            ACTION_DISMISS -> 1
+            ACTION_SNOOZE -> 2
+            else -> 3
+        }
         return PendingIntent.getService(
             this, requestCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -203,6 +229,7 @@ class AlarmRingingService : Service() {
         const val ACTION_START = "com.gpsalarm.app.action.START_RINGING"
         const val ACTION_DISMISS = "com.gpsalarm.app.action.DISMISS"
         const val ACTION_SNOOZE = "com.gpsalarm.app.action.SNOOZE"
+        private const val ACTION_REASSERT = "com.gpsalarm.app.action.REASSERT_NOTIFICATION"
         private const val DEFAULT_SNOOZE_MINUTES = 10
         private const val NOTIFICATION_ID = 42
     }

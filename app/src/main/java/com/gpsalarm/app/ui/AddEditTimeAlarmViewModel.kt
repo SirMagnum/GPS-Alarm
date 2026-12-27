@@ -28,7 +28,8 @@ class AddEditTimeAlarmViewModel(
         return TimeAlarmEdit(alarm, details)
     }
 
-    /** Creates a new alarm, or updates [existing] in place. Saving always (re-)enables the alarm. */
+    /** Creates a new alarm, or updates [existing] in place. A new alarm starts enabled; editing
+     *  an existing one leaves its enabled/disabled state untouched. */
     fun save(
         existing: Alarm?,
         label: String,
@@ -43,7 +44,6 @@ class AddEditTimeAlarmViewModel(
         viewModelScope.launch {
             val alarm = existing?.copy(
                 label = label.ifBlank { "Alarm" },
-                isEnabled = true,
                 soundUri = soundUri,
                 vibrate = vibrate,
             ) ?: Alarm(
@@ -67,7 +67,12 @@ class AddEditTimeAlarmViewModel(
                 repository.createTimeAlarm(alarm, details)
             }
             // Same PendingIntent as before, so this replaces any alarm already scheduled for [id].
-            scheduler.schedule(id, hour, minute, repeatDays)
+            if (alarm.isEnabled) {
+                scheduler.schedule(id, hour, minute, repeatDays)
+                scheduler.announceTimeUntilNext(hour, minute, repeatDays)
+            } else {
+                scheduler.cancel(id)
+            }
             onSaved()
         }
     }

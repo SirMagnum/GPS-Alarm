@@ -1,6 +1,10 @@
 package com.gpsalarm.app.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -29,6 +34,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/** Shared press-scale spec: a quick, smooth squash down and settle back up with no overshoot,
+ *  used by every tactile control so the whole app's "give" feels like one consistent material. */
+private val PressScaleSpec = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f)
 
 /**
  * The core "arcade cabinet" primitive from design §3A/§2.4: a flat shape sitting on a hard,
@@ -60,6 +69,15 @@ fun TactileSurface(
         animationSpec = tween(if (pressed) 140 else 180),
         label = "tactileSink",
     )
+    // A small uniform squash on top of the shadow sink — the two together read as "pressed into
+    // the cabinet" rather than just a color/elevation change, and since every button, chip, card
+    // and toggle in the app renders through this one primitive, fixing it here gives the whole
+    // app the same tactile "give" for free.
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = PressScaleSpec,
+        label = "tactileScale",
+    )
     val density = LocalDensity.current
     val shadowOffsetPx = with(density) { shadowOffset.roundToPx() }
     val sinkPx = with(density) { sink.roundToPx() }
@@ -74,7 +92,7 @@ fun TactileSurface(
         ) { content() }
     }
 
-    Layout(contents = listOf(shadowContent, surfaceContent), modifier = modifier) { measurables, constraints ->
+    Layout(contents = listOf(shadowContent, surfaceContent), modifier = modifier.scale(scale)) { measurables, constraints ->
         val (shadowMeasurables, surfaceMeasurables) = measurables
         // The surface is sized by the incoming constraints (whatever modifier asked for, or its
         // own intrinsic content size if modifier asked for nothing) — the shadow just matches it.
@@ -134,9 +152,22 @@ fun TactileChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: 
     val pressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
 
+    // Color is an "effect" property (M3 motion guidance treats it separately from spatial
+    // changes), so a plain tween crossfade here rather than the spring used for size/position.
+    val fillColor by animateColorAsState(
+        if (selected) arcadeColors.accentSecondary else arcadeColors.bgSurfaceRaised,
+        animationSpec = tween(160),
+        label = "chipFill",
+    )
+    val textColor by animateColorAsState(
+        if (selected) arcadeColors.bgBase else arcadeColors.textPrimary,
+        animationSpec = tween(160),
+        label = "chipText",
+    )
+
     TactileSurface(
         shape = RoundedCornerShape(ArcadeRadius.sm),
-        fillColor = if (selected) arcadeColors.accentSecondary else arcadeColors.bgSurfaceRaised,
+        fillColor = fillColor,
         outlineColor = arcadeColors.outline,
         shadowColor = arcadeColors.outline,
         pressed = pressed,
@@ -152,7 +183,7 @@ fun TactileChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: 
         Text(
             text,
             style = arcadeType.body,
-            color = if (selected) arcadeColors.bgBase else arcadeColors.textPrimary,
+            color = textColor,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(horizontal = 10.dp),
@@ -165,12 +196,19 @@ fun TactileChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: 
 fun TactileToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
-    val trackColor = if (checked) arcadeColors.accentSecondary else arcadeColors.bgBase
-    val knobOffset by animateDpAsState(if (checked) 22.dp else 0.dp, animationSpec = tween(90), label = "toggleKnob")
+    val pressed by interactionSource.collectIsPressedAsState()
+    val trackColor by animateColorAsState(
+        if (checked) arcadeColors.accentSecondary else arcadeColors.bgBase,
+        animationSpec = tween(160),
+        label = "toggleTrack",
+    )
+    val knobOffset by animateDpAsState(if (checked) 22.dp else 0.dp, animationSpec = tween(150), label = "toggleKnob")
+    val scale by animateFloatAsState(if (pressed) 0.9f else 1f, animationSpec = PressScaleSpec, label = "toggleScale")
 
     Box(
         modifier = modifier
             .size(width = 50.dp, height = 28.dp)
+            .scale(scale)
             .clip(RoundedCornerShape(ArcadeRadius.sm))
             .background(trackColor)
             .border(1.5.dp, arcadeColors.outline, RoundedCornerShape(ArcadeRadius.sm))

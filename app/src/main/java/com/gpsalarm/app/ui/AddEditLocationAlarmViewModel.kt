@@ -29,7 +29,8 @@ class AddEditLocationAlarmViewModel(
         return LocationAlarmEdit(alarm, details)
     }
 
-    /** Creates a new alarm, or updates [existing] in place. Saving always (re-)enables the alarm. */
+    /** Creates a new alarm, or updates [existing] in place. A new alarm starts enabled; editing
+     *  an existing one leaves its enabled/disabled state untouched. */
     fun save(
         existing: Alarm?,
         label: String,
@@ -46,7 +47,6 @@ class AddEditLocationAlarmViewModel(
         viewModelScope.launch {
             val alarm = existing?.copy(
                 label = label.ifBlank { "Location alarm" },
-                isEnabled = true,
                 soundUri = soundUri,
                 vibrate = vibrate,
             ) ?: Alarm(
@@ -73,7 +73,9 @@ class AddEditLocationAlarmViewModel(
             } else {
                 repository.createLocationAlarm(alarm, details)
             }
-            geofenceManager.addGeofence(id, lat, lng, radiusMeters, triggerOn, alarm.label)
+            if (alarm.isEnabled) {
+                geofenceManager.addGeofence(id, lat, lng, radiusMeters, triggerOn, alarm.label)
+            }
             onSaved()
         }
     }

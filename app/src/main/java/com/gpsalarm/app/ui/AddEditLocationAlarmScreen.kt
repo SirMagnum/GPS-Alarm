@@ -82,7 +82,9 @@ import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.gpsalarm.app.data.Alarm
 import com.gpsalarm.app.data.GeofenceTrigger
+import com.gpsalarm.app.data.LocationAlarmDetails
 import com.gpsalarm.app.settings.SettingsStore
 import com.gpsalarm.app.ui.map.LocationPickerMap
 import com.gpsalarm.app.ui.map.Place
@@ -135,30 +137,28 @@ fun NewLocationAlarmTray(onClose: () -> Unit, viewModel: AddEditLocationAlarmVie
  * The editor shown inline, inside an alarm's own list card, when that card is expanded —
  * no navigation, no separate screen. The card grows around this content, pushing the cards
  * below it down the list.
+ *
+ * Takes the alarm's details straight from the list row instead of re-querying Room for them:
+ * the row already has them, and a re-fetch — even a fast local one — means the card briefly
+ * shows a small loading spinner before swapping to the full-height form, which breaks the
+ * expand animation's target size mid-flight and makes it look like it just snaps open.
  */
 @Composable
 fun InlineLocationAlarmEditor(
-    alarmId: Long,
+    alarm: Alarm,
+    details: LocationAlarmDetails?,
     onDone: () -> Unit,
     viewModel: AddEditLocationAlarmViewModel = addEditLocationAlarmViewModel(),
 ) {
-    var existing by remember { mutableStateOf<LocationAlarmEdit?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    LaunchedEffect(alarmId) {
-        existing = viewModel.load(alarmId)
-        loading = false
-        if (existing == null) onDone() // alarm was deleted out from under us
+    if (details == null) {
+        // Shouldn't happen — a LOCATION alarm row always has its details — but if the alarm was
+        // deleted out from under us between composing the row and expanding it, just bail.
+        LaunchedEffect(Unit) { onDone() }
+        return
     }
-
-    if (loading) {
-        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        }
-    } else {
-        // The map can't use weight(1f) here — unlike the full-screen Scaffold, a LazyColumn item
-        // has no bounded height to share, so it gets a fixed height instead.
-        LocationAlarmFields(existing = existing, onDone = onDone, viewModel = viewModel, mapHeight = 260.dp)
-    }
+    // The map can't use weight(1f) here — unlike the full-screen Scaffold, a LazyColumn item
+    // has no bounded height to share, so it gets a fixed height instead.
+    LocationAlarmFields(existing = LocationAlarmEdit(alarm, details), onDone = onDone, viewModel = viewModel, mapHeight = 260.dp)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

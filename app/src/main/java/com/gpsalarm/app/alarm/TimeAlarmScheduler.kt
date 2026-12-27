@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.widget.Toast
 import com.gpsalarm.app.diagnostics.DiagnosticsLog
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -17,6 +18,24 @@ class TimeAlarmScheduler(private val context: Context) {
     fun schedule(alarmId: Long, hour: Int, minute: Int, repeatDays: Int) {
         val triggerAt = nextTriggerMillis(hour, minute, repeatDays)
         setExact(triggerAt, pendingIntentFor(alarmId), alarmId)
+    }
+
+    /** The "Alarm set for X from now" toast stock Clock shows after you set/enable an alarm —
+     *  called explicitly from the UI actions that (re-)enable one, not from [schedule] itself,
+     *  so it doesn't also fire for the silent boot-time reschedule of every enabled alarm. */
+    fun announceTimeUntilNext(hour: Int, minute: Int, repeatDays: Int) {
+        val triggerAt = nextTriggerMillis(hour, minute, repeatDays)
+        val totalMinutes = ((triggerAt - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0)
+        val hours = totalMinutes / 60
+        val minutes = totalMinutes % 60
+        fun plural(n: Long, unit: String) = "$n $unit${if (n == 1L) "" else "s"}"
+        val duration = when {
+            hours > 0 && minutes > 0 -> "${plural(hours, "hour")} ${plural(minutes, "minute")}"
+            hours > 0 -> plural(hours, "hour")
+            minutes > 0 -> plural(minutes, "minute")
+            else -> "less than a minute"
+        }
+        Toast.makeText(context.applicationContext, "Alarm set for $duration from now", Toast.LENGTH_SHORT).show()
     }
 
     fun scheduleSnooze(alarmId: Long, minutes: Int) {

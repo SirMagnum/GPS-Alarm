@@ -136,8 +136,8 @@ fun DiagnosticsScreen(onBack: () -> Unit, viewModel: AlarmListViewModel = alarmL
                     )
                 }
             }
-            items(entries.asReversed()) { entry ->
-                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            items(entries.asReversed(), key = { "${it.timeMillis}_${it.text}" }) { entry ->
+                Column(modifier = Modifier.padding(vertical = 4.dp).animateItem()) {
                     Text(
                         timeFormat.format(Date(entry.timeMillis)),
                         fontFamily = FontFamily.Monospace,

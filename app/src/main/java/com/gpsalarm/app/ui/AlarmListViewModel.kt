@@ -36,6 +36,7 @@ class AlarmListViewModel(
                     if (isEnabled) {
                         repository.getTimeDetails(alarm.id)?.let { details ->
                             scheduler.schedule(alarm.id, details.hour, details.minute, details.repeatDays)
+                            scheduler.announceTimeUntilNext(details.hour, details.minute, details.repeatDays)
                         }
                     } else {
                         scheduler.cancel(alarm.id)

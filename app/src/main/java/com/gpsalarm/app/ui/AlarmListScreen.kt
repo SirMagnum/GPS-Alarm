@@ -1,9 +1,11 @@
 package com.gpsalarm.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -13,8 +15,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,14 +57,25 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gpsalarm.app.data.Alarm
@@ -71,9 +87,11 @@ import com.gpsalarm.app.ui.theme.TactileToggle
 import com.gpsalarm.app.ui.theme.arcadeColors
 import com.gpsalarm.app.ui.theme.arcadeType
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun AlarmListScreen(
@@ -162,11 +180,79 @@ fun AlarmListScreen(
 /**
  * The shared "floating container" chrome for Settings and the two new-alarm trays: a scrim that
  * fades in on its own, and a tray — already reading as a bottom-sheet-style slab — that slides up
- * from off-screen rather than scaling in from whichever icon triggered it.
+ * from off-screen rather than scaling in from whichever icon triggered it. Closable either by the
+ * host's own "X" button (via [onDismiss]), or by dragging the tray down from anywhere on it.
  */
 @Composable
 private fun FloatingTray(visible: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val colors = arcadeColors
+    val coroutineScope = rememberCoroutineScope()
+    // A plain float, not an Animatable, while the finger is down: it's written synchronously from
+    // the gesture callbacks below with no coroutine in between, so there's nothing for the single
+    // settle animation launched on release to race against.
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var trayHeightPx by remember { mutableIntStateOf(0) }
+
+    // Reset position each time the tray (re)opens, so a drag that didn't quite reach the
+    // threshold last time doesn't leave it part-closed the next time it's shown.
+    LaunchedEffect(visible) { if (visible) dragOffsetPx = 0f }
+
+    fun settle(target: Float) {
+        coroutineScope.launch {
+            animate(initialValue = dragOffsetPx, targetValue = target, animationSpec = tween(220)) { value, _ ->
+                dragOffsetPx = value
+            }
+            if (target != 0f) onDismiss()
+        }
+    }
+
+    // Shared by both drag sources below: wherever the drag started, the decision at release is
+    // always the same — past a third of the tray's own height, keep going from exactly where the
+    // finger let go instead of snapping back first (an intentional close shouldn't read as "it
+    // fought me, then gave up"); short of that, it's a near-miss and springs back, so an
+    // accidental drag never closes the tray.
+    fun releaseDrag() {
+        if (dragOffsetPx >= trayHeightPx / 3f) {
+            settle(trayHeightPx.toFloat() + 400f)
+        } else {
+            settle(0f)
+        }
+    }
+
+    // Dragging from anywhere needs two cooperating mechanisms, not one, because the tray's body
+    // is a mix of plain static content and genuinely scrollable content (Settings' and the new-
+    // alarm trays' own scrollable column):
+    //  - This nested scroll connection lets a drag that starts over that scrollable content hand
+    //    off to dragging the tray once the content is already at its own scroll boundary, the same
+    //    way any properly cooperating draggable sheet does — so you don't fight the list, you just
+    //    keep dragging past where it stops.
+    //  - The plain pointerInput drag detector further down covers everywhere else (headers,
+    //    labels, spacers, buttons) that has no scrollable descendant to hand off through here at
+    //    all. Compose's own scrollable already consumes the pointer input it uses before that
+    //    detector would otherwise see it, so the two don't double-handle the same drag.
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (dragOffsetPx <= 0f) return Offset.Zero
+                val newOffset = (dragOffsetPx + available.y).coerceAtLeast(0f)
+                val consumedY = newOffset - dragOffsetPx
+                dragOffsetPx = newOffset
+                return Offset(0f, consumedY)
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y <= 0f) return Offset.Zero
+                dragOffsetPx += available.y
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragOffsetPx <= 0f) return Velocity.Zero
+                releaseDrag()
+                return available
+            }
+        }
+    }
 
     AnimatedVisibility(visible = visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
         Box(
@@ -191,10 +277,38 @@ private fun FloatingTray(visible: Boolean, onDismiss: () -> Unit, content: @Comp
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 72.dp)
+                .offset { IntOffset(0, dragOffsetPx.roundToInt()) }
+                .onSizeChanged { trayHeightPx = it.height }
+                .nestedScroll(nestedScrollConnection)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragEnd = { releaseDrag() },
+                        onDragCancel = { releaseDrag() },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
+                        },
+                    )
+                }
                 // Swallow taps so they don't fall through to the scrim's dismiss handler.
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         ) {
-            content()
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Still a visible grab handle — the most discoverable spot even though the whole
+                // tray can be dragged now.
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(colors.outline),
+                    )
+                }
+                content()
+            }
         }
     }
 }
@@ -206,25 +320,49 @@ private fun ClockHeader(onOpenSettings: () -> Unit) {
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffectTicker { now = LocalDateTime.now() }
 
+    var gearSpin by remember { mutableStateOf(0f) }
+    val gearRotation by animateFloatAsState(gearSpin, animationSpec = tween(260), label = "gearSpin")
+
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 32.dp, bottom = 16.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column {
+            Row(verticalAlignment = Alignment.Top) {
+                // Keyed on the formatted string itself, so this only replays when the displayed
+                // minute actually changes — a quiet roll rather than a jump cut once a minute.
+                AnimatedContent(
+                    targetState = now.format(DateTimeFormatter.ofPattern("h:mm", Locale.US)),
+                    transitionSpec = {
+                        (fadeIn(tween(220)) + slideInVertically(tween(220)) { h -> h / 3 }) togetherWith
+                            (fadeOut(tween(140)) + slideOutVertically(tween(140)) { h -> -h / 3 })
+                    },
+                    label = "clockTime",
+                ) { timeText ->
+                    Text(timeText, style = arcadeType.displayTime, color = colors.textPrimary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    now.format(DateTimeFormatter.ofPattern("a", Locale.US)).uppercase(),
+                    style = arcadeType.ticker,
+                    color = colors.accentPrimary,
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+            }
             Text(
-                now.format(DateTimeFormatter.ofPattern("h:mm", Locale.US)),
-                style = arcadeType.displayTime,
-                color = colors.textPrimary,
-            )
-            Text(
-                now.format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)).uppercase(),
+                now.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy", Locale.US)).uppercase(),
                 style = arcadeType.ticker,
                 color = colors.textSecondary,
             )
         }
-        IconButton(onClick = onOpenSettings) {
-            Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = colors.textPrimary)
+        IconButton(onClick = { gearSpin -= 90f; onOpenSettings() }) {
+            Icon(
+                Icons.Filled.Settings,
+                contentDescription = "Settings",
+                tint = colors.textPrimary,
+                modifier = Modifier.rotate(gearRotation),
+            )
         }
     }
 }
@@ -331,67 +469,61 @@ private fun AlarmRow(
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
                     if (isTime) {
-                        InlineTimeAlarmEditor(alarmId = alarm.id, onDone = onCollapse)
+                        InlineTimeAlarmEditor(alarm = alarm, details = item.timeDetails, onDone = onCollapse)
                     } else {
-                        InlineLocationAlarmEditor(alarmId = alarm.id, onDone = onCollapse)
+                        InlineLocationAlarmEditor(alarm = alarm, details = item.locationDetails, onDone = onCollapse)
                     }
                 }
             }
         }
     }
 
-    if (expanded) {
-        // Swiping to delete while the card's own content has sliders/a map would fight those
-        // gestures, so the dismiss-by-swipe affordance only applies to a collapsed card.
+    // Always the same SwipeToDismissBox -> TactileSurface -> cardContent tree shape, whether
+    // expanded or not — only the swipe-enable flags and press source change with [expanded].
+    // Switching between two differently-shaped trees (e.g. an `if/else` that only wraps the
+    // swipe box around the collapsed case) tears the whole subtree down and rebuilds it on every
+    // expand/collapse, so the AnimatedVisibility inside cardContent() would be recreated already
+    // in its target state instead of animating into it — the expand would just snap open instead
+    // of sliding, no matter what enter/exit transition it's given.
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            val dismissed = value == SwipeToDismissBoxValue.StartToEnd
+            if (dismissed) onDelete()
+            dismissed
+        },
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier,
+        // Slide-right-only: the other direction's gesture is disabled outright (not just
+        // rejected in confirmValueChange) so the card doesn't even drag that way. Disabled
+        // entirely while expanded — the card's own content has sliders/a map that would fight
+        // a swipe gesture, so dismiss-by-swipe only applies to a collapsed card.
+        enableDismissFromStartToEnd = !expanded,
+        enableDismissFromEndToStart = false,
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(cardShape)
+                    .background(colors.danger)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = Color.White)
+            }
+        },
+    ) {
         TactileSurface(
             shape = cardShape,
             fillColor = colors.bgSurface,
             outlineColor = colors.outline,
             shadowColor = colors.outline,
-            pressed = false,
-            modifier = modifier.fillMaxWidth(),
+            pressed = !expanded && pressed,
+            modifier = Modifier.fillMaxWidth(),
         ) {
             cardContent()
-        }
-    } else {
-        val dismissState = rememberSwipeToDismissBoxState(
-            confirmValueChange = { value ->
-                val dismissed = value == SwipeToDismissBoxValue.StartToEnd
-                if (dismissed) onDelete()
-                dismissed
-            },
-        )
-
-        SwipeToDismissBox(
-            state = dismissState,
-            modifier = modifier,
-            // Slide-right-only: the other direction's gesture is disabled outright (not just
-            // rejected in confirmValueChange) so the card doesn't even drag that way.
-            enableDismissFromStartToEnd = true,
-            enableDismissFromEndToStart = false,
-            backgroundContent = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(cardShape)
-                        .background(colors.danger)
-                        .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = Color.White)
-                }
-            },
-        ) {
-            TactileSurface(
-                shape = cardShape,
-                fillColor = colors.bgSurface,
-                outlineColor = colors.outline,
-                shadowColor = colors.outline,
-                pressed = pressed,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                cardContent()
-            }
         }
     }
 }
@@ -438,6 +570,9 @@ private fun AddAlarmFab(onAdd: (AlarmType) -> Unit) {
 
         val fabInteraction = remember { MutableInteractionSource() }
         val fabPressed by fabInteraction.collectIsPressedAsState()
+        // The trigger morphs into a "close" cross rather than just sitting still while its own
+        // pills fly out — one less static element in an otherwise very animated corner.
+        val fabRotation by animateFloatAsState(if (expanded) 135f else 0f, animationSpec = tween(220), label = "fabRotate")
         TactileSurface(
             shape = CircleShape,
             fillColor = colors.accentPrimary,
@@ -449,7 +584,12 @@ private fun AddAlarmFab(onAdd: (AlarmType) -> Unit) {
                 .size(56.dp)
                 .clickable(interactionSource = fabInteraction, indication = null) { expanded = !expanded },
         ) {
-            Icon(Icons.Filled.Add, contentDescription = "Add alarm", tint = Color.White)
+            Icon(
+                Icons.Filled.Add,
+                contentDescription = if (expanded) "Close" else "Add alarm",
+                tint = Color.White,
+                modifier = Modifier.rotate(fabRotation),
+            )
         }
     }
 }
